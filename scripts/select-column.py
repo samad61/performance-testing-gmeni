@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-CSV_FILE = BASE_DIR / "data" / "users.csv"
+CSV_FILE = BASE_DIR / "jmeter" / "users.csv"
 STATE_FILE = BASE_DIR / "data" / "column-state.json"
 
 
