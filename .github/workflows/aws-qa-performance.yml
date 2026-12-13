@@ -1,10 +1,6 @@
 name: AWS QA Performance Testing
-
 on:
-  push:
-    branches:
-      - main
-  workflow_dispatch:
+ workflow_dispatch:
 
 # Prevent simultaneous runs from selecting the same CSV column
 concurrency:
