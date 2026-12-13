@@ -1,1 +1,143 @@
+name: AWS QA Performance Testing
 
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+# Prevent simultaneous runs from selecting the same CSV column
+concurrency:
+  group: aws-qa-performance-testing
+  cancel-in-progress: false
+
+jobs:
+  performance-test:
+    name: AWS QA Performance Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    permissions:
+      contents: write
+
+    steps:
+      # 1. Checkout repository
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # 2. Select next unused CSV column
+      - name: Select Next CSV Column
+        id: select
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Selecting next unused CSV column..."
+          python3 scripts/select-column.py
+
+          if [ ! -f "$GITHUB_OUTPUT" ] || ! grep -q '^column=' "$GITHUB_OUTPUT"; then
+            echo "ERROR: Column output was not generated."
+            exit 1
+          fi
+
+          SELECTED_COLUMN=$(grep '^column=' "$GITHUB_OUTPUT" | tail -n 1 | cut -d '=' -f 2-)
+          if [ -z "$SELECTED_COLUMN" ]; then
+            echo "ERROR: Selected column is empty."
+            exit 1
+          fi
+
+          echo "Selected column: $SELECTED_COLUMN"
+
+      # 3. Install Java and Taurus (Taurus manages JMeter automatically)
+      - name: Install Dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Installing Java..."
+          sudo apt-get update
+          sudo apt-get install -y default-jdk
+
+          echo "Setting up Taurus virtual environment..."
+          python3 -m venv "$HOME/taurus-venv"
+          "$HOME/taurus-venv/bin/pip" install --upgrade pip
+          "$HOME/taurus-venv/bin/pip" install bzt
+
+          java -version
+          "$HOME/taurus-venv/bin/bzt" --help > /dev/null
+
+      # 4. Run Taurus performance test
+      - name: Run Taurus Performance Test
+        timeout-minutes: 60
+        shell: bash
+        env:
+          SELECTED_COLUMN: ${{ steps.select.outputs.column }}
+        run: |
+          set -euo pipefail
+
+          # Clean up any conflicting regular files before creating output directories
+          for dir in artifacts reports; do
+            if [ -f "$dir" ]; then
+              rm -f "$dir"
+            elif [ -e "$dir" ] && [ ! -d "$dir" ]; then
+              echo "ERROR: $dir exists and is not a directory."
+              exit 1
+            fi
+          done
+
+          /usr/bin/mkdir -p -- artifacts reports
+
+          if [ -z "$SELECTED_COLUMN" ]; then
+            echo "ERROR: Selected CSV column is empty."
+            exit 1
+          fi
+
+          echo "Starting Taurus performance test with column: $SELECTED_COLUMN"
+          "$HOME/taurus-venv/bin/bzt" config/test-config.yml \
+            -o modules.jmeter.properties.username_column="$SELECTED_COLUMN" \
+            -o modules.jmeter.properties.PASSWORD=""
+
+      # 5. Mark selected column as completed (only if test passes)
+      - name: Update Column State
+        if: success()
+        env:
+          SELECTED_COLUMN: ${{ steps.select.outputs.column }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/complete-column.py
+
+      # 6. Commit updated column state back to repository
+      - name: Save Column State to GitHub
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add data/column-state.json
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Mark CSV column ${{ steps.select.outputs.column }} as used [skip ci]"
+            git push
+            echo "Column state committed and pushed successfully."
+          else
+            echo "No column-state changes to commit."
+          fi
+
+      # 7. Upload performance test reports and Taurus diagnostic logs
+      - name: Upload Performance Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-results-${{ steps.select.outputs.column }}
+          path: |
+            artifacts/
+            reports/
+            20*/
+          if-no-files-found: ignore
+          retention-days: 30
